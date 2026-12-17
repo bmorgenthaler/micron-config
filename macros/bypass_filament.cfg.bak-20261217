@@ -1,0 +1,203 @@
+# ============================================================================
+# BYPASS LOAD / UNLOAD (AFC virtual bypass only)
+# ----------------------------------------------------------------------------
+# afc-bed-kick: Blobifier calls swapped for AFC_PARK / AFC_POOP / AFC_KICK, same order AFC
+# uses on a lane swap (poop -> wipe -> kick -> wipe). Blobifier version: branch afc-blobifier.
+# 2026-12-15: rewritten to follow the same steps AFC uses for a lane swap, so a
+# hand-fed (bypass) filament gets the full routine instead of extruding in place:
+#   LOAD:   home if needed -> park over the Blobifier tray -> heat -> feed until
+#           PROBE (tool_end) triggers -> tool_stn -> AFC_POOP -> CLEAN_NOZZLE
+#           -> "Purge more / Done" prompt.
+#   UNLOAD: home if needed -> heat -> AFC_CUT -> BLOBIFIER_PARK -> retract until
+#           FS (tool_start) clears -> pull by hand.
+# Backup of the old stopgap version: macros/bypass_filament.cfg.bak-20261215.
+#
+# Why bypass needs its own macros: filament.cfg was retired with the AFC install.
+# AFC renames UNLOAD_FILAMENT to _AFC_RENAMED_UNLOAD_FILAMENT_ and registers its own
+# UNLOAD_FILAMENT (= TOOL_UNLOAD). With bypass active, TOOL_UNLOAD runs this renamed
+# macro; with bypass off AFC does a normal lane unload. LOAD_FILAMENT is ours alone
+# (KlipperScreen's Load button sends "LOAD_FILAMENT SPEED=<mm/min>"; SPEED is ignored).
+#
+# Sensor checks after moves live in child macros (_BYPASS_*_STEP / _FINISH): Jinja
+# expands at call time, so each step reads the sensor after the previous M400.
+# Klipper's own extrusion guard is [extruder] min_extrude_temp: 170.
+# ============================================================================
+
+[gcode_macro _BYPASS_VARS]
+variable_default_temp:    220   # used when no TEMP= and the hotend target is below 180
+variable_feed_step:         5   # mm per step while feeding from FS to PROBE
+variable_feed_max:         60   # mm max from FS to PROBE before giving up
+variable_tool_stn:         18   # mm past PROBE (AFC_Hardware.cfg tool_stn)
+variable_load_speed:        8   # mm/s (AFC_Hardware.cfg tool_load_speed)
+variable_unload_stn:       50   # mm first retract after the cut (AFC tool_stn_unload)
+variable_unload_speed:     25   # mm/s (AFC tool_unload_speed)
+variable_unload_step:      10   # mm per extra retract step until FS clears
+variable_unload_max:      100   # mm max extra retract
+variable_purge_more:       30   # mm blob for the "Purge more" button
+variable_done:              0   # internal loop flag
+gcode:
+
+# Home if needed. Never contact-home a hot nozzle: above 100C use proximity Z.
+[gcode_macro _BYPASS_HOME]
+gcode:
+  {% if "xyz" not in printer.toolhead.homed_axes %}
+    BED_MESH_CLEAR
+    {% if printer.extruder.temperature < 100 %}
+      G28
+    {% else %}
+      G28 X Y
+      G28 Z METHOD=PROXIMITY
+    {% endif %}
+  {% endif %}
+
+[gcode_macro LOAD_FILAMENT]
+description: Bypass only: park over the bed poop spot, heat, feed to the nozzle, purge, kick and brush
+# TEMP: optional. Otherwise the current target if >= 180C, else _BYPASS_VARS.default_temp.
+gcode:
+  {% set v = printer['gcode_macro _BYPASS_VARS'] %}
+  {% set bypass = printer['filament_switch_sensor virtual_bypass'].filament_detected %}
+  {% set target = printer.extruder.target|int %}
+  {% set temp = params.TEMP|default(target if target >= 180 else v.default_temp)|int %}
+  {% if not bypass %}
+    RESPOND TYPE=error MSG="LOAD_FILAMENT is bypass-only. Enable virtual bypass, or load a lane through AFC."
+  {% elif printer.AFC.current_load %}
+    RESPOND TYPE=error MSG="AFC lane {printer.AFC.current_load} is loaded in the toolhead. Unload it first."
+  {% elif printer.print_stats.state == "printing" %}
+    RESPOND TYPE=error MSG="LOAD_FILAMENT refused while printing."
+  {% elif temp < 180 %}
+    RESPOND TYPE=error MSG="TEMP={temp} is too low to load (>=180C)."
+  {% else %}
+    RESPOND MSG="Bypass load at {temp}C"
+    _BYPASS_HOME
+    SAVE_GCODE_STATE NAME=bypass_load
+    AFC_PARK
+    M109 S{temp}
+    _BYPASS_LOAD_FEED
+    M400
+    RESTORE_GCODE_STATE NAME=bypass_load
+  {% endif %}
+
+[gcode_macro _BYPASS_LOAD_FEED]
+gcode:
+  {% set v = printer['gcode_macro _BYPASS_VARS'] %}
+  {% if not printer['filament_switch_sensor extruder_tool_start'].filament_detected %}
+    {action_raise_error("Bypass load: no filament at the toolhead FS sensor. Push it in until FS triggers, then run LOAD_FILAMENT again.")}
+  {% endif %}
+  SET_GCODE_VARIABLE MACRO=_BYPASS_VARS VARIABLE=done VALUE=0
+  M83
+  {% for i in range((v.feed_max / v.feed_step)|int) %}
+    _BYPASS_FEED_STEP
+  {% endfor %}
+  _BYPASS_LOAD_FINISH
+
+[gcode_macro _BYPASS_FEED_STEP]
+gcode:
+  {% set v = printer['gcode_macro _BYPASS_VARS'] %}
+  {% if v.done == 0 %}
+    {% if printer['filament_switch_sensor extruder_tool_end'].filament_detected %}
+      SET_GCODE_VARIABLE MACRO=_BYPASS_VARS VARIABLE=done VALUE=1
+    {% else %}
+      G1 E{v.feed_step} F{v.load_speed * 60}
+      M400
+    {% endif %}
+  {% endif %}
+
+[gcode_macro _BYPASS_LOAD_FINISH]
+gcode:
+  {% set v = printer['gcode_macro _BYPASS_VARS'] %}
+  {% if not printer['filament_switch_sensor extruder_tool_end'].filament_detected %}
+    {action_raise_error("Bypass load: PROBE (tool_end) did not trigger after %dmm. Check the filament is in the extruder gears." % v.feed_max)}
+  {% endif %}
+  G1 E{v.tool_stn} F{v.load_speed * 60}
+  M400
+  _AFC_POOP_BED
+  CLEAN_NOZZLE
+  AFC_KICK
+  CLEAN_NOZZLE
+  _BYPASS_LOAD_PROMPT
+
+[gcode_macro _BYPASS_LOAD_PROMPT]
+gcode:
+  RESPOND TYPE=command MSG="action:prompt_begin Bypass load"
+  RESPOND TYPE=command MSG="action:prompt_text Is the purge clean?"
+  RESPOND TYPE=command MSG="action:prompt_footer_button Purge more|_BYPASS_PURGE_MORE|primary"
+  RESPOND TYPE=command MSG="action:prompt_footer_button Done|_BYPASS_LOAD_DONE"
+  RESPOND TYPE=command MSG="action:prompt_show"
+
+# AFC_POOP adds purge_length_addition (the cut stub) to any PURGE_LENGTH passed in, so
+# subtract it to get a blob of exactly purge_more mm (purge_length_minimum still applies).
+[gcode_macro _BYPASS_PURGE_MORE]
+gcode:
+  {% set v = printer['gcode_macro _BYPASS_VARS'] %}
+  {% set pv = printer['gcode_macro _AFC_POOP_VARS'] %}
+  RESPOND TYPE=command MSG="action:prompt_end"
+  {% if printer.extruder.target < 180 %}
+    RESPOND TYPE=error MSG="Hotend target is below 180C. Run LOAD_FILAMENT again instead."
+  {% else %}
+    M109 S{printer.extruder.target}
+    _AFC_POOP_BED PURGE_LENGTH={v.purge_more - pv.purge_length_addition|default(0)}
+    CLEAN_NOZZLE
+    AFC_KICK
+    CLEAN_NOZZLE
+    _BYPASS_LOAD_PROMPT
+  {% endif %}
+
+[gcode_macro _BYPASS_LOAD_DONE]
+gcode:
+  RESPOND TYPE=command MSG="action:prompt_end"
+  RESPOND MSG="Bypass load done."
+
+[gcode_macro UNLOAD_FILAMENT]
+description: Bypass only (AFC calls it via TOOL_UNLOAD): heat, cut, park over the poop spot, retract until FS clears
+# TEMP: optional. Otherwise the current target if >= 180C, else _BYPASS_VARS.default_temp.
+gcode:
+  {% set v = printer['gcode_macro _BYPASS_VARS'] %}
+  {% set target = printer.extruder.target|int %}
+  {% set temp = params.TEMP|default(target if target >= 180 else v.default_temp)|int %}
+  {% set fs = printer['filament_switch_sensor extruder_tool_start'].filament_detected %}
+  {% set probe = printer['filament_switch_sensor extruder_tool_end'].filament_detected %}
+  {% if printer.print_stats.state == "printing" %}
+    RESPOND TYPE=error MSG="UNLOAD_FILAMENT refused while printing."
+  {% elif not fs and not probe %}
+    RESPOND TYPE=error MSG="Bypass unload: neither toolhead sensor sees filament. Nothing to unload."
+  {% elif temp < 180 %}
+    RESPOND TYPE=error MSG="TEMP={temp} is too low to unload (>=180C)."
+  {% else %}
+    RESPOND MSG="Bypass unload at {temp}C"
+    _BYPASS_HOME
+    SAVE_GCODE_STATE NAME=bypass_unload
+    M109 S{temp}
+    AFC_CUT EXTRUDER=extruder
+    AFC_PARK
+    M83
+    G1 E-{v.unload_stn} F{v.unload_speed * 60}
+    M400
+    SET_GCODE_VARIABLE MACRO=_BYPASS_VARS VARIABLE=done VALUE=0
+    {% for i in range((v.unload_max / v.unload_step)|int) %}
+      _BYPASS_UNLOAD_STEP
+    {% endfor %}
+    _BYPASS_UNLOAD_FINISH
+    M400
+    RESTORE_GCODE_STATE NAME=bypass_unload
+  {% endif %}
+
+[gcode_macro _BYPASS_UNLOAD_STEP]
+gcode:
+  {% set v = printer['gcode_macro _BYPASS_VARS'] %}
+  {% if v.done == 0 %}
+    {% if not printer['filament_switch_sensor extruder_tool_start'].filament_detected %}
+      SET_GCODE_VARIABLE MACRO=_BYPASS_VARS VARIABLE=done VALUE=1
+    {% else %}
+      G1 E-{v.unload_step} F{v.unload_speed * 60}
+      M400
+    {% endif %}
+  {% endif %}
+
+[gcode_macro _BYPASS_UNLOAD_FINISH]
+gcode:
+  {% set v = printer['gcode_macro _BYPASS_VARS'] %}
+  {% if printer['filament_switch_sensor extruder_tool_start'].filament_detected %}
+    RESPOND TYPE=error MSG="Bypass unload: FS still sees filament after {v.unload_stn + v.unload_max}mm of retract. Pull it out by hand."
+  {% else %}
+    RESPOND MSG="Bypass unload done. Pull the filament out by hand."
+  {% endif %}
