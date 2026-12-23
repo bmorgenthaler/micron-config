@@ -11,3 +11,7 @@ tags
 ShakeTune_results/
 config_backups/
 gcodes-*.zip
+
+# Secrets: never track (2026-12-23). moonraker-obico.cfg holds the Obico auth_token.
+moonraker-obico.cfg
+.moonraker-obico.cfg.*
