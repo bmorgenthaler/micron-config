@@ -15,3 +15,11 @@ gcodes-*.zip
 # Secrets: never track (2026-12-23). moonraker-obico.cfg holds the Obico auth_token.
 moonraker-obico.cfg
 .moonraker-obico.cfg.*
+
+# Junk autocommit used to pick up (history cleaned 2026-12-23)
+*.zip
+*.tmp.*
+.*.cfg.*
+.*.conf.*
+*.bak-*
+printer-[0-9]*_[0-9]*.cfg
