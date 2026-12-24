@@ -33,8 +33,8 @@
             "runout_lane": null,
             "filament_status": "Ready",
             "filament_status_led": "#00cc00",
-            "status": "Calibrating",
-            "dist_hub": 53.47,
+            "status": "Ejecting",
+            "dist_hub": 61.19,
             "td1_data": {}
         },
         "lane2": {
