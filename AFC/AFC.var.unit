@@ -64,13 +64,13 @@
             "multi_color_hexes": [],
             "color_mode": "",
             "filament_id": "",
-            "weight": 343.8272810271072,
+            "weight": 343.7489363138225,
             "extruder_temp": 260,
             "bed_temp": 110,
             "runout_lane": null,
             "filament_status": "In Tool",
             "filament_status_led": "#0000ff",
-            "status": "Tooled",
+            "status": "Tool Unloading",
             "dist_hub": 60.28,
             "td1_data": {}
         }
