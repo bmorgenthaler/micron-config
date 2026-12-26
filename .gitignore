@@ -23,3 +23,12 @@ moonraker-obico.cfg
 .*.conf.*
 *.bak-*
 printer-[0-9]*_[0-9]*.cfg
+
+# Remote-access secrets: never track (2026-12-26). Cloudflare tunnel token lives in
+# /etc/systemd/system/cloudflared.service; client certs live on devices only.
+cloudflared*
+*.p12
+*.pfx
+*.pem
+*.key
+*token*
